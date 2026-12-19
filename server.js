@@ -45,6 +45,17 @@ async function rows(table, build) {
   if (error) throw error;
   return data || [];
 }
+// Filtrsiz o'qishda 1000 qator chegarasi qolib ketmasin: sahifalab hammasini olamiz.
+// (Aks holda jami 1000 dan ko'p o'quvchi bo'lsa, keyingilari panelga kira olmaydi.)
+async function rowsAll(table) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from(table).select('*').range(from, from + 999);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) return out;
+  }
+}
 async function one(table, id) {
   if (!id) return null;
   const { data, error } = await supabase.from(table).select('*').eq('id', String(id)).maybeSingle();
@@ -63,14 +74,13 @@ function auth(req, res, next) {
 
 async function childDashboard(student) {
   const sid = idOf(student), adminId = adminOf(student);
-  const [teacher, center, allGroups, payments, attendances, notifications, debts] = await Promise.all([
+  const [teacher, center, allGroups, payments, attendances, debts] = await Promise.all([
     one('teachers', pick(student, 'teacherid', 'teacherId')),
     one('admincustomers', adminId),
-    rows('groups'),
+    rowsAll('groups'),
     rows('payments', q => q.eq('studentid', sid)),
     rows('attendances', q => q.eq('studentid', sid)),
-    rows('notifications', q => q.eq('studentid', sid)).catch(() => []),
-    rows('debts').catch(() => [])
+    rows('debts', q => q.eq('entityid', sid)).catch(() => [])
   ]);
   const groupIds = (pick(student, 'groupids', 'groupIds') || []).map(String);
   const groups = allGroups.filter(g => String(adminOf(g)) === String(adminId) &&
@@ -85,6 +95,37 @@ async function childDashboard(student) {
   const att = attendances.filter(a => String(adminOf(a) || adminId) === String(adminId))
     .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
   const present = att.filter(a => ['keldi', 'present', 'kechikdi', 'late'].includes(String(a.status || '').toLowerCase())).length;
+  // Bildirishnomalar: `notifications` jadvali markaz admini uchun (undagi
+  // xabarlarni ota-onaga ko'rsatish mumkin emas), shuning uchun ota-onaga
+  // tegishli xabarlar shu farzandning o'z ma'lumotidan yasaladi.
+  const fmtMoney = n => Number(n || 0).toLocaleString('uz-UZ') + " so'm";
+  const parentNotifs = [];
+  const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
+  const daysUntil = d => Math.ceil((new Date(String(d).slice(0, 10)).getTime() - todayMs) / 86400000);
+  if (debtAmount > 0) parentNotifs.push({ id: 'debt', type: 'debt', severity: 'bad', title: 'Qarz', message: fmtMoney(debtAmount) + ' qarz bor.', date: null, isRead: false });
+  const nextPay = pick(student, 'nextpaymentdate', 'nextPaymentDate');
+  let paymentReminder = null;
+  if (nextPay) {
+    const days = daysUntil(nextPay);
+    const monthly = money(pick(student, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment'));
+    paymentReminder = { date: String(nextPay).slice(0, 10), daysLeft: days, amount: monthly,
+      state: days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 7 ? 'soon' : 'upcoming' };
+    if (days <= 7) parentNotifs.push({ id: 'next-payment', type: 'payment', severity: days < 0 ? 'bad' : 'warn',
+      title: "Keyingi to'lov eslatmasi",
+      message: (days < 0 ? "To'lov sanasi " + Math.abs(days) + " kun oldin o'tib ketgan." : days === 0 ? "To'lov bugun." : days + " kundan keyin to'lov.") +
+        (monthly ? ' Summa: ' + fmtMoney(monthly) + '.' : ''),
+      date: nextPay, isRead: false });
+  }
+  const lastPaid = myPayments.find(p => String(p.status || 'paid').toLowerCase() === 'paid');
+  if (lastPaid) {
+    const paidDate = pick(lastPaid, 'paidat', 'paidAt', 'createdat', 'createdAt');
+    if (paidDate && daysUntil(paidDate) >= -30) parentNotifs.push({ id: 'paid-' + idOf(lastPaid), type: 'payment', severity: 'ok',
+      title: "To'lov qabul qilindi", message: fmtMoney(lastPaid.amount) + " to'lov qabul qilindi.", date: paidDate, isRead: false });
+  }
+  const lastAbsent = att.find(a => ['kelmadi', 'absent'].includes(String(a.status || '').toLowerCase()));
+  if (lastAbsent) parentNotifs.push({ id: 'absent-' + idOf(lastAbsent), type: 'attendance', severity: 'bad', title: 'Davomat', message: String(lastAbsent.date || '').slice(0, 10) + ' kuni darsga kelmadi.' + (lastAbsent.reason ? ' Sabab: ' + lastAbsent.reason : ''), date: lastAbsent.date || null, isRead: false });
+  const lastLate = att.find(a => ['kechikdi', 'late'].includes(String(a.status || '').toLowerCase()) && a.date && daysUntil(a.date) >= -14);
+  if (lastLate) parentNotifs.push({ id: 'late-' + idOf(lastLate), type: 'attendance', severity: 'warn', title: 'Davomat', message: String(lastLate.date || '').slice(0, 10) + ' kuni darsga kechikib keldi.', date: lastLate.date || null, isRead: false });
   return {
     student: {
       id: sid, fullName: pick(student, 'fullname', 'fullName') || '', email: student.email || '',
@@ -98,7 +139,7 @@ async function childDashboard(student) {
     groups: groups.map(g => ({ id: idOf(g), name: g.name || '', subject: g.subject || '', schedule: Array.isArray(g.schedule) ? g.schedule : [], status: g.status || 'active' })),
     attendance: {
       total: att.length, present, percent: att.length ? Math.round(present * 100 / att.length) : 0,
-      records: att.slice(0, 120).map(a => ({ id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '', reason: a.reason || '' }))
+      records: att.slice(0, 366).map(a => ({ id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '', reason: a.reason || '' }))
     },
     payments: {
       debtAmount, debtCount: myDebts.length,
@@ -109,9 +150,8 @@ async function childDashboard(student) {
         date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null, note: p.note || ''
       }))
     },
-    notifications: notifications.filter(n => String(adminOf(n) || adminId) === String(adminId))
-      .sort((a, b) => new Date(pick(b, 'createdat', 'createdAt') || 0) - new Date(pick(a, 'createdat', 'createdAt') || 0))
-      .slice(0, 30).map(n => ({ id: idOf(n), title: n.title || '', message: n.message || '', date: pick(n, 'createdat', 'createdAt') || null, isRead: Boolean(pick(n, 'isread', 'isRead')) }))
+    paymentReminder,
+    notifications: parentNotifs
   };
 }
 
@@ -126,7 +166,7 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
     const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
     if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
-    const candidates = (await rows('students')).filter(s => normalizePhone(s.phone) === phone);
+    const candidates = (await rowsAll('students')).filter(s => normalizePhone(s.phone) === phone);
     const matched = [];
     for (const s of candidates) {
       if (!s.password) continue;
