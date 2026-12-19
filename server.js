@@ -16,10 +16,10 @@ const supabase = (process.env.SUPABASE_URL && process.env.SUPABASE_SECRET_KEY)
 
 app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+const ALLOWED_ORIGIN = 'https://cludecrmparents.pages.dev';
 app.use(cors({
   origin(origin, cb) {
-    const allowed = String(process.env.CORS_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-    if (!origin || !allowed.length || allowed.includes(origin) || /\.pages\.dev$/.test(new URL(origin).hostname) || /\.vercel\.app$/.test(new URL(origin).hostname)) return cb(null, true);
+    if (!origin || origin === ALLOWED_ORIGIN) return cb(null, true);
     return cb(new Error('CORS ruxsat bermadi'));
   }
 }));
