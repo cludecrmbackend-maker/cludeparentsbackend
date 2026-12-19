@@ -1,6 +1,6 @@
 # CludeParentsBackend
 
-Ota-ona paneli backend. Ota-ona farzandining CludeCRM dagi **email + paroli** bilan kiradi; parol `students.password` dagi bcrypt hash bilan tekshiriladi. Faqat shu o'quvchiga tegishli ma'lumot qaytadi.
+Ota-ona paneli backend. Ota-ona farzandining CludeCRM dagi **telefon raqami + paroli** bilan kiradi; parol `students.password` dagi bcrypt hash bilan tekshiriladi. Faqat shu o'quvchiga tegishli ma'lumot qaytadi.
 
 ## Ishga tushirish
 
@@ -22,5 +22,5 @@ CludeCustomerBackend dagi qiymatlarning o'zi:
 ## API
 
 - `GET /health`
-- `POST /api/parent/login` — `{ email, password }` → `{ token, children }`
+- `POST /api/parent/login` — `{ phone, password }` → `{ token, children }`
 - `GET /api/parent/dashboard` — `Authorization: Bearer <token>`

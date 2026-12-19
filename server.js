@@ -30,6 +30,9 @@ const idOf = r => String(pick(r, 'id', '_id') || '');
 const adminOf = r => pick(r, 'admincustomerid', 'adminCustomerId', 'admin_id', 'admincustomer_id');
 const money = v => Math.max(0, Math.round(Number(String(v ?? 0).replace(/[^\d.-]/g, '')) || 0));
 const configured = () => Boolean(supabase && JWT_SECRET);
+// Telefonni solishtirish uchun normallashtirish: faqat raqamlar, oxirgi 9 tasi
+// (+998 90 123 45 67, 998901234567 va 901234567 bir xil hisoblanadi).
+const normalizePhone = v => String(v || '').replace(/\D/g, '').slice(-9);
 
 function requireConfig(req, res, next) {
   if (!configured()) return res.status(503).json({ success: false, message: 'Server sozlanmagan: SUPABASE_URL, SUPABASE_SECRET_KEY va JWT_SECRET kerak.' });
@@ -120,10 +123,10 @@ const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHead
 
 app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
   try {
-    const email = String(req.body?.email || '').trim().toLowerCase();
+    const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
-    if (!email || !password) return res.status(400).json({ success: false, message: 'Email va parol majburiy.' });
-    const candidates = await rows('students', q => q.ilike('email', email));
+    if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
+    const candidates = (await rows('students')).filter(s => normalizePhone(s.phone) === phone);
     const matched = [];
     for (const s of candidates) {
       if (!s.password) continue;
@@ -131,8 +134,8 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
       try { ok = await bcrypt.compare(password, String(s.password)); } catch { ok = false; }
       if (ok) matched.push(s);
     }
-    if (!matched.length) return res.status(401).json({ success: false, message: 'Email yoki parol noto‘g‘ri.' });
-    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), email }, JWT_SECRET, { expiresIn: '7d' });
+    if (!matched.length) return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
+    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), phone }, JWT_SECRET, { expiresIn: '7d' });
     const children = await Promise.all(matched.map(childDashboard));
     res.json({ success: true, message: 'Muvaffaqiyatli kirdingiz.', token, children });
   } catch (e) {
@@ -155,3 +158,4 @@ app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
 app.use((req, res) => res.status(404).json({ success: false, message: 'Topilmadi.' }));
 if (require.main === module) app.listen(PORT, () => console.log(`CludeParentsBackend ${PORT} portda`));
 module.exports = app;
+module.exports.normalizePhone = normalizePhone;
