@@ -199,9 +199,9 @@ async function childDashboard(student) {
     payments: {
       debtAmount, debtCount: myDebts.length,
       totalPaid: myPayments.filter(p => String(p.status || 'paid').toLowerCase() === 'paid').reduce((s, p) => s + money(p.amount), 0),
-      records: myPayments.slice(0, 60).map(p => ({
+      records: myPayments.slice(0, 500).map(p => ({
         id: idOf(p), amount: money(p.amount), status: p.status || 'paid',
-        method: pick(p, 'paymentmethod', 'paymentMethod') || '', type: pick(p, 'paymenttype', 'paymentType') || '',
+        method: pick(p, 'paymentmethod', 'paymentMethod') || '', month: p.month || '', type: pick(p, 'paymenttype', 'paymentType') || '',
         date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null, note: p.note || ''
       }))
     },
@@ -293,9 +293,9 @@ async function teacherDashboard(teacher) {
     },
     salaryPayments: {
       totalPaid: salaryPayments.filter(p => String(p.status || 'paid').toLowerCase() === 'paid').reduce((s, p) => s + money(p.amount), 0),
-      records: salaryPayments.slice(0, 60).map(p => ({
+      records: salaryPayments.slice(0, 500).map(p => ({
         id: idOf(p), amount: money(p.amount), status: p.status || 'paid',
-        method: pick(p, 'paymentmethod', 'paymentMethod') || '',
+        method: pick(p, 'paymentmethod', 'paymentMethod') || '', month: p.month || '',
         date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null, note: p.note || ''
       }))
     }
@@ -344,7 +344,7 @@ async function staffDashboard(staff) {
     },
     salaryPayments: {
       totalPaid: salaryPayments.filter(p => String(p.status || 'paid').toLowerCase() === 'paid').reduce((s, p) => s + money(p.amount), 0),
-      records: salaryPayments.slice(0, 60).map(p => ({
+      records: salaryPayments.slice(0, 500).map(p => ({
         id: idOf(p), amount: money(p.amount), status: p.status || 'paid',
         method: pick(p, 'paymentmethod', 'paymentMethod') || '', month: p.month || '',
         date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null,
