@@ -33,6 +33,28 @@ const configured = () => Boolean(supabase && JWT_SECRET);
 // Telefonni solishtirish uchun normallashtirish: faqat raqamlar, oxirgi 9 tasi
 // (+998 90 123 45 67, 998901234567 va 901234567 bir xil hisoblanadi).
 const normalizePhone = v => String(v || '').replace(/\D/g, '').slice(-9);
+// "Bugun" Toshkent vaqti bilan hisoblanadi: server UTC da ishlaydi, shuning
+// uchun UTC sanasi bilan hisoblasak, Toshkentda 00:00–05:00 oralig'ida
+// to'lov eslatmasi bir kunga xato chiqadi ("bugun" o'rniga "1 kundan keyin").
+// Noto'g'ri sana (bo'sh/buzilgan) uchun null qaytadi — chaqiruvchi tekshirishi shart,
+// aks holda NaN JSON da null bo'lib, frontendda "null kundan keyin" chiqadi.
+const tashkentDay = d => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+function dayString(d) {
+  const s = String(d || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const t = Date.parse(s + 'T00:00:00Z');
+    return (!isNaN(t) && new Date(t).toISOString().slice(0, 10) === s) ? s : null;
+  }
+  const x = new Date(s);
+  return isNaN(x) ? null : tashkentDay(x);
+}
+function daysUntil(d, now) {
+  const s = dayString(d);
+  if (!s) return null;
+  return Math.round((Date.parse(s + 'T00:00:00Z') - Date.parse(tashkentDay(now || new Date()) + 'T00:00:00Z')) / 86400000);
+}
+// Oxirgi n kun ichidagi (kelajakdagi emas) sana uchun true.
+const withinDays = (d, n) => { const x = daysUntil(d); return x !== null && x >= -n && x <= 0; };
 
 function requireConfig(req, res, next) {
   if (!configured()) return res.status(503).json({ success: false, message: 'Server sozlanmagan: SUPABASE_URL, SUPABASE_SECRET_KEY va JWT_SECRET kerak.' });
@@ -100,15 +122,14 @@ async function childDashboard(student) {
   // tegishli xabarlar shu farzandning o'z ma'lumotidan yasaladi.
   const fmtMoney = n => Number(n || 0).toLocaleString('uz-UZ') + " so'm";
   const parentNotifs = [];
-  const todayMs = new Date(new Date().toISOString().slice(0, 10)).getTime();
-  const daysUntil = d => Math.ceil((new Date(String(d).slice(0, 10)).getTime() - todayMs) / 86400000);
   if (debtAmount > 0) parentNotifs.push({ id: 'debt', type: 'debt', severity: 'bad', title: 'Qarz', message: fmtMoney(debtAmount) + ' qarz bor.', date: null, isRead: false });
   const nextPay = pick(student, 'nextpaymentdate', 'nextPaymentDate');
   let paymentReminder = null;
-  if (nextPay) {
-    const days = daysUntil(nextPay);
+  const nextPayDays = nextPay ? daysUntil(nextPay) : null;
+  if (nextPayDays !== null) {
+    const days = nextPayDays;
     const monthly = money(pick(student, 'paymentamount', 'paymentAmount', 'monthlypayment', 'monthlyPayment'));
-    paymentReminder = { date: String(nextPay).slice(0, 10), daysLeft: days, amount: monthly,
+    paymentReminder = { date: dayString(nextPay), daysLeft: days, amount: monthly,
       state: days < 0 ? 'overdue' : days === 0 ? 'today' : days <= 7 ? 'soon' : 'upcoming' };
     if (days <= 7) parentNotifs.push({ id: 'next-payment', type: 'payment', severity: days < 0 ? 'bad' : 'warn',
       title: "Keyingi to'lov eslatmasi",
@@ -119,12 +140,14 @@ async function childDashboard(student) {
   const lastPaid = myPayments.find(p => String(p.status || 'paid').toLowerCase() === 'paid');
   if (lastPaid) {
     const paidDate = pick(lastPaid, 'paidat', 'paidAt', 'createdat', 'createdAt');
-    if (paidDate && daysUntil(paidDate) >= -30) parentNotifs.push({ id: 'paid-' + idOf(lastPaid), type: 'payment', severity: 'ok',
+    if (paidDate && withinDays(paidDate, 30)) parentNotifs.push({ id: 'paid-' + idOf(lastPaid), type: 'payment', severity: 'ok',
       title: "To'lov qabul qilindi", message: fmtMoney(lastPaid.amount) + " to'lov qabul qilindi.", date: paidDate, isRead: false });
   }
-  const lastAbsent = att.find(a => ['kelmadi', 'absent'].includes(String(a.status || '').toLowerCase()));
+  // Kelmaslik ham faqat yaqin 30 kun ichida ko'rsatiladi (kechikish 14, to'lov 30 kun kabi):
+  // aks holda yillar oldingi bitta kelmaslik qizil bildirishnoma bo'lib abadiy turadi.
+  const lastAbsent = att.find(a => ['kelmadi', 'absent'].includes(String(a.status || '').toLowerCase()) && withinDays(a.date, 30));
   if (lastAbsent) parentNotifs.push({ id: 'absent-' + idOf(lastAbsent), type: 'attendance', severity: 'bad', title: 'Davomat', message: String(lastAbsent.date || '').slice(0, 10) + ' kuni darsga kelmadi.' + (lastAbsent.reason ? ' Sabab: ' + lastAbsent.reason : ''), date: lastAbsent.date || null, isRead: false });
-  const lastLate = att.find(a => ['kechikdi', 'late'].includes(String(a.status || '').toLowerCase()) && a.date && daysUntil(a.date) >= -14);
+  const lastLate = att.find(a => ['kechikdi', 'late'].includes(String(a.status || '').toLowerCase()) && withinDays(a.date, 14));
   if (lastLate) parentNotifs.push({ id: 'late-' + idOf(lastLate), type: 'attendance', severity: 'warn', title: 'Davomat', message: String(lastLate.date || '').slice(0, 10) + ' kuni darsga kechikib keldi.', date: lastLate.date || null, isRead: false });
   return {
     student: {
@@ -139,7 +162,10 @@ async function childDashboard(student) {
     groups: groups.map(g => ({ id: idOf(g), name: g.name || '', subject: g.subject || '', schedule: Array.isArray(g.schedule) ? g.schedule : [], status: g.status || 'active' })),
     attendance: {
       total: att.length, present, percent: att.length ? Math.round(present * 100 / att.length) : 0,
-      records: att.slice(0, 366).map(a => ({ id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '', reason: a.reason || '' }))
+      records: att.slice(0, 366).map(a => {
+        const g = allGroups.find(x => idOf(x) === String(pick(a, 'groupid', 'groupId') || ''));
+        return { id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '', reason: a.reason || '', group: g ? (g.name || '') : '' };
+      })
     },
     payments: {
       debtAmount, debtCount: myDebts.length,
@@ -199,3 +225,4 @@ app.use((req, res) => res.status(404).json({ success: false, message: 'Topilmadi
 if (require.main === module) app.listen(PORT, () => console.log(`CludeParentsBackend ${PORT} portda`));
 module.exports = app;
 module.exports.normalizePhone = normalizePhone;
+module.exports.daysUntil = daysUntil;
