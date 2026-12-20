@@ -91,8 +91,9 @@ function auth(req, res, next) {
     const d = jwt.verify(token, JWT_SECRET);
     const studentIds = Array.isArray(d.studentIds) ? d.studentIds : [];
     const teacherIds = Array.isArray(d.teacherIds) ? d.teacherIds : [];
-    if (d.role !== 'parent_panel' || (!studentIds.length && !teacherIds.length)) throw new Error('role');
-    req.parent = { ...d, studentIds, teacherIds }; next();
+    const staffIds = Array.isArray(d.staffIds) ? d.staffIds : [];
+    if (d.role !== 'parent_panel' || (!studentIds.length && !teacherIds.length && !staffIds.length)) throw new Error('role');
+    req.parent = { ...d, studentIds, teacherIds, staffIds }; next();
   } catch { return res.status(401).json({ success: false, message: 'Sessiya tugagan. Qayta kiring.' }); }
 }
 // Jadval kuni turli yozuvda kelishi mumkin (Dushanba / Monday / SHAN /
@@ -301,6 +302,58 @@ async function teacherDashboard(teacher) {
   };
 }
 
+// Xodim ham xuddi o'qituvchidek telefon + parol bilan kiradi va
+// ish jadvali, davomati va maosh to'lovlarini ko'radi.
+// Parol CRM'da xodim qo'shish/tahrirlashda qo'yiladi (bcrypt hash
+// `password` ustunida yoki telegram JSON ichidagi panelPasswordHash da).
+async function staffDashboard(staff) {
+  const sid = idOf(staff), adminId = adminOf(staff);
+  const [center, attendances, salaryRows] = await Promise.all([
+    one('admincustomers', adminId),
+    rows('attendances', q => q.eq('staffid', sid)),
+    rows('staffpayments', q => q.eq('staffid', sid)).catch(() => [])
+  ]);
+  const sameAdmin = r => String(adminOf(r) || adminId) === String(adminId);
+  const todayStr = tashkentDay(new Date());
+  const todayDay = DAY_NAMES[(new Date(todayStr + 'T00:00:00Z').getUTCDay() + 6) % 7];
+  const att = attendances.filter(sameAdmin)
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const present = att.filter(a => ['keldi', 'present', 'kechikdi', 'late'].includes(String(a.status || '').toLowerCase())).length;
+  const schedule = normSchedule(pick(staff, 'workdays', 'workDays'))
+    .sort((a, b) => DAY_NAMES.indexOf(a.day) - DAY_NAMES.indexOf(b.day) ||
+      String(a.startTime).localeCompare(String(b.startTime)));
+  const salaryPayments = salaryRows.filter(sameAdmin)
+    .sort((a, b) => new Date(pick(b, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0) - new Date(pick(a, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0));
+  return {
+    staff: {
+      id: sid, fullName: pick(staff, 'fullname', 'fullName') || '', email: staff.email || '',
+      phone: staff.phone || '', avatar: staff.avatar || null, status: staff.status || 'active',
+      position: staff.position || '',
+      salary: money(pick(staff, 'paymentamount', 'paymentAmount') ?? staff.salary),
+      nextPaymentDate: pick(staff, 'nextpaymentdate', 'nextPaymentDate') || null
+    },
+    center: center ? { name: pick(center, 'schoolname', 'brandname', 'fullname', 'fullName') || 'CludeCRM', logo: pick(center, 'logo', 'avatar') || null } : null,
+    schedule,
+    today: { date: todayStr, day: todayDay, work: schedule.filter(s => s.day === todayDay) },
+    attendance: {
+      total: att.length, present, percent: att.length ? Math.round(present * 100 / att.length) : 0,
+      records: att.slice(0, 366).map(a => ({
+        id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '',
+        reason: a.reason || '', group: ''
+      }))
+    },
+    salaryPayments: {
+      totalPaid: salaryPayments.filter(p => String(p.status || 'paid').toLowerCase() === 'paid').reduce((s, p) => s + money(p.amount), 0),
+      records: salaryPayments.slice(0, 60).map(p => ({
+        id: idOf(p), amount: money(p.amount), status: p.status || 'paid',
+        method: pick(p, 'paymentmethod', 'paymentMethod') || '', month: p.month || '',
+        date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null,
+        note: String(p.note || '').replace(/\s*\[__SCHEDULED__:[^\]]+\]\s*/g, ' ').trim()
+      }))
+    }
+  };
+}
+
 app.get('/', (req, res) => res.json({ success: true, service: 'CludeParentsBackend', configured: configured() }));
 app.get('/health', (req, res) => res.json({ success: true, configured: configured(), time: new Date().toISOString() }));
 
@@ -312,26 +365,31 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
     const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
     if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
-    const [allStudents, allTeachers] = await Promise.all([rowsAll('students'), rowsAll('teachers')]);
+    const [allStudents, allTeachers, allStaff] = await Promise.all([rowsAll('students'), rowsAll('teachers'), rowsAll('staff')]);
     const matchPassword = async rowsList => {
       const out = [];
       for (const s of rowsList) {
-        if (!s.password) continue;
+        // Xodim paroli `password` ustunida yoki telegram JSON dagi
+        // panelPasswordHash da turishi mumkin (ustun bo'lmagan bazalarda).
+        const hash = s.password || (s.telegram && s.telegram.panelPasswordHash);
+        if (!hash) continue;
         let ok = false;
-        try { ok = await bcrypt.compare(password, String(s.password)); } catch { ok = false; }
+        try { ok = await bcrypt.compare(password, String(hash)); } catch { ok = false; }
         if (ok) out.push(s);
       }
       return out;
     };
     const matched = await matchPassword(allStudents.filter(s => normalizePhone(s.phone) === phone));
     const matchedTeachers = await matchPassword(allTeachers.filter(t => normalizePhone(t.phone) === phone));
-    if (!matched.length && !matchedTeachers.length) return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
-    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), teacherIds: matchedTeachers.map(idOf), phone }, JWT_SECRET, { expiresIn: '7d' });
-    const [children, teachers] = await Promise.all([
+    const matchedStaff = await matchPassword(allStaff.filter(s => normalizePhone(s.phone) === phone));
+    if (!matched.length && !matchedTeachers.length && !matchedStaff.length) return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
+    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), teacherIds: matchedTeachers.map(idOf), staffIds: matchedStaff.map(idOf), phone }, JWT_SECRET, { expiresIn: '7d' });
+    const [children, teachers, staff] = await Promise.all([
       Promise.all(matched.map(childDashboard)),
-      Promise.all(matchedTeachers.map(teacherDashboard))
+      Promise.all(matchedTeachers.map(teacherDashboard)),
+      Promise.all(matchedStaff.map(staffDashboard))
     ]);
-    res.json({ success: true, message: 'Muvaffaqiyatli kirdingiz.', token, children, teachers });
+    res.json({ success: true, message: 'Muvaffaqiyatli kirdingiz.', token, children, teachers, staff });
   } catch (e) {
     console.error('Parent login:', e.message);
     res.status(500).json({ success: false, message: 'Server xatosi. Keyinroq qayta urining.' });
@@ -340,16 +398,18 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
 
 app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
   try {
-    const [students, teachers] = await Promise.all([
+    const [students, teachers, staffRows] = await Promise.all([
       Promise.all(req.parent.studentIds.map(id => one('students', id))).then(r => r.filter(Boolean)),
-      Promise.all(req.parent.teacherIds.map(id => one('teachers', id))).then(r => r.filter(Boolean))
+      Promise.all(req.parent.teacherIds.map(id => one('teachers', id))).then(r => r.filter(Boolean)),
+      Promise.all(req.parent.staffIds.map(id => one('staff', id))).then(r => r.filter(Boolean))
     ]);
-    if (!students.length && !teachers.length) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
-    const [children, teacherDash] = await Promise.all([
+    if (!students.length && !teachers.length && !staffRows.length) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
+    const [children, teacherDash, staffDash] = await Promise.all([
       Promise.all(students.map(childDashboard)),
-      Promise.all(teachers.map(teacherDashboard))
+      Promise.all(teachers.map(teacherDashboard)),
+      Promise.all(staffRows.map(staffDashboard))
     ]);
-    res.json({ success: true, children, teachers: teacherDash });
+    res.json({ success: true, children, teachers: teacherDash, staff: staffDash });
   } catch (e) {
     console.error('Parent dashboard:', e.message);
     res.status(500).json({ success: false, message: 'Ma’lumot yuklanmadi.' });
@@ -362,3 +422,4 @@ module.exports = app;
 module.exports.normalizePhone = normalizePhone;
 module.exports.daysUntil = daysUntil;
 module.exports.normalizeDay = normalizeDay;
+module.exports.normSchedule = normSchedule;

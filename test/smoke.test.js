@@ -41,3 +41,8 @@ test('normalizeDay maps uz/en/ru/abbr day names', () => {
   assert.equal(normalizeDay('Воскресенье'), 'Yakshanba');
   assert.equal(normalizeDay(5), 'Juma');
 });
+test('normSchedule maps staff workdays (day/startTime/endTime)', () => {
+  const { normSchedule } = require('../server');
+  const out = normSchedule([{ day: 'monday', startTime: '09:00', endTime: '18:00', subject: 'Administrator' }]);
+  assert.deepEqual(out, [{ day: 'Dushanba', startTime: '09:00', endTime: '18:00', subject: 'Administrator', group: '', room: '' }]);
+});
