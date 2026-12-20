@@ -89,9 +89,37 @@ function auth(req, res, next) {
   if (!token) return res.status(401).json({ success: false, message: 'Token topilmadi.' });
   try {
     const d = jwt.verify(token, JWT_SECRET);
-    if (d.role !== 'parent_panel' || !Array.isArray(d.studentIds) || !d.studentIds.length) throw new Error('role');
-    req.parent = d; next();
+    const studentIds = Array.isArray(d.studentIds) ? d.studentIds : [];
+    const teacherIds = Array.isArray(d.teacherIds) ? d.teacherIds : [];
+    if (d.role !== 'parent_panel' || (!studentIds.length && !teacherIds.length)) throw new Error('role');
+    req.parent = { ...d, studentIds, teacherIds }; next();
   } catch { return res.status(401).json({ success: false, message: 'Sessiya tugagan. Qayta kiring.' }); }
+}
+// Jadval kuni turli yozuvda kelishi mumkin (Dushanba / Monday / SHAN /
+// Shanba kuni / Понедельник / 1) — hammasini o'zbekcha nomga keltiramiz.
+const DAY_NAMES = ['Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba', 'Yakshanba'];
+function normalizeDay(v) {
+  const s = String(v ?? '').trim().toLowerCase().replace(/\.$/, '').replace(/\s+kuni$/, '');
+  const map = {
+    dushanba: 0, monday: 0, mon: 0, 'понедельник': 0, 'пн': 0, du: 0, 1: 0,
+    seshanba: 1, tuesday: 1, tue: 1, 'вторник': 1, 'вт': 1, se: 1, 2: 1,
+    chorshanba: 2, wednesday: 2, wed: 2, 'среда': 2, 'ср': 2, ch: 2, 3: 2,
+    payshanba: 3, thursday: 3, thu: 3, 'четверг': 3, 'чт': 3, pa: 3, 4: 3,
+    juma: 4, friday: 4, fri: 4, 'пятница': 4, 'пт': 4, ju: 4, 5: 4,
+    shanba: 5, saturday: 5, sat: 5, shan: 5, 'суббота': 5, 'сб': 5, sh: 5, 6: 5,
+    yakshanba: 6, sunday: 6, sun: 6, 'воскресенье': 6, 'вс': 6, ya: 6, 0: 6, 7: 6
+  };
+  return s in map ? DAY_NAMES[map[s]] : (String(v || '').trim() || '');
+}
+function normSchedule(list) {
+  return (Array.isArray(list) ? list : []).filter(s => s && typeof s === 'object').map(s => ({
+    day: normalizeDay(s.day || s.weekday),
+    startTime: String(s.startTime || s.starttime || s.start || s.from || ''),
+    endTime: String(s.endTime || s.endtime || s.end || s.to || ''),
+    subject: String(s.subject || s.subjectName || ''),
+    group: String(s.group || s.groupName || ''),
+    room: String(s.room || '')
+  })).filter(s => s.day || s.startTime);
 }
 
 async function childDashboard(student) {
@@ -181,6 +209,98 @@ async function childDashboard(student) {
   };
 }
 
+// O'qituvchi ham xuddi o'quvchidek telefon + parol bilan kiradi va
+// o'z guruhlari, o'quvchilari, dars jadvali va davomatini ko'radi.
+async function teacherDashboard(teacher) {
+  const tid = idOf(teacher), adminId = adminOf(teacher);
+  const [center, allGroups, allStudents, attendances, payments] = await Promise.all([
+    one('admincustomers', adminId),
+    rowsAll('groups'),
+    rowsAll('students'),
+    rows('attendances', q => q.eq('teacherid', tid)),
+    rows('payments', q => q.eq('teacherid', tid)).catch(() => [])
+  ]);
+  const sameAdmin = r => String(adminOf(r) || adminId) === String(adminId);
+  const groups = allGroups.filter(g => String(pick(g, 'teacherid', 'teacherId') || '') === tid && sameAdmin(g));
+  const groupIds = groups.map(idOf);
+  const groupName = id => { const g = groups.find(x => idOf(x) === String(id)); return g ? (g.name || '') : ''; };
+  // O'quvchilar: guruh ro'yxatidan ham, o'quvchining teacherid sidan ham.
+  const myStudents = allStudents.filter(s => sameAdmin(s) &&
+    (String(pick(s, 'teacherid', 'teacherId') || '') === tid ||
+     groups.some(g => Array.isArray(g.students) && g.students.map(String).includes(idOf(s)))));
+  const studentGroups = s => groups
+    .filter(g => (Array.isArray(g.students) && g.students.map(String).includes(idOf(s))) ||
+      (pick(s, 'groupids', 'groupIds') || []).map(String).includes(idOf(g)))
+    .map(g => g.name || '').filter(Boolean);
+  const todayStr = tashkentDay(new Date());
+  const todayDay = DAY_NAMES[(new Date(todayStr + 'T00:00:00Z').getUTCDay() + 6) % 7];
+  // O'qituvchining o'z davomati: studentid/staffid bo'sh yozuvlar.
+  // (O'quvchi davomatida ham teacherid turadi — ularni aralashtirmaymiz.)
+  const att = attendances.filter(a => sameAdmin(a) && !pick(a, 'studentid', 'studentId') && !pick(a, 'staffid', 'staffId'))
+    .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const present = att.filter(a => ['keldi', 'present', 'kechikdi', 'late'].includes(String(a.status || '').toLowerCase())).length;
+  // Bugungi o'quvchi davomati guruhlar bo'yicha (guruh kartasida ko'rsatish uchun).
+  const todayStudentAtt = attendances.filter(a => sameAdmin(a) && pick(a, 'studentid', 'studentId') &&
+    String(a.date || '').slice(0, 10) === todayStr && groupIds.includes(String(pick(a, 'groupid', 'groupId') || '')));
+  const salaryPayments = payments.filter(p => sameAdmin(p) &&
+    pick(p, 'paymenttype', 'paymentType') === 'teacher_salary')
+    .sort((a, b) => new Date(pick(b, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0) - new Date(pick(a, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0));
+  const lessons = normSchedule(teacher.lessons);
+  const todayLessons = [
+    ...lessons.filter(l => l.day === todayDay).map(l => ({ ...l, source: 'lesson' })),
+    ...groups.flatMap(g => normSchedule(g.schedule).filter(s => s.day === todayDay)
+      .map(s => ({ ...s, group: s.group || g.name || '', subject: s.subject || g.subject || '', source: 'group' })))
+  ].sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
+  return {
+    teacher: {
+      id: tid, fullName: pick(teacher, 'fullname', 'fullName') || '', email: teacher.email || '',
+      phone: teacher.phone || '', avatar: teacher.avatar || null, status: teacher.status || 'active',
+      subject: teacher.subject || '',
+      salary: money(pick(teacher, 'paymentamount', 'paymentAmount') ?? teacher.salary),
+      nextPaymentDate: pick(teacher, 'nextpaymentdate', 'nextPaymentDate') || null
+    },
+    center: center ? { name: pick(center, 'schoolname', 'brandname', 'fullname', 'fullName') || 'CludeCRM', logo: pick(center, 'logo', 'avatar') || null } : null,
+    groups: groups.map(g => {
+      const gAtt = todayStudentAtt.filter(a => String(pick(a, 'groupid', 'groupId') || '') === idOf(g));
+      const count = st => gAtt.filter(a => st.includes(String(a.status || '').toLowerCase())).length;
+      return {
+        id: idOf(g), name: g.name || '', subject: g.subject || '', status: g.status || 'active',
+        schedule: normSchedule(g.schedule),
+        studentCount: myStudents.filter(s =>
+          (Array.isArray(g.students) && g.students.map(String).includes(idOf(s))) ||
+          (pick(s, 'groupids', 'groupIds') || []).map(String).includes(idOf(g))).length,
+        todayAttendance: gAtt.length ? {
+          present: count(['keldi', 'present']), late: count(['kechikdi', 'late']),
+          absent: count(['kelmadi', 'absent']), excused: count(['sababli', 'excused']), total: gAtt.length
+        } : null
+      };
+    }),
+    students: myStudents
+      .sort((a, b) => String(pick(a, 'fullname', 'fullName') || '').localeCompare(String(pick(b, 'fullname', 'fullName') || '')))
+      .map(s => ({
+        id: idOf(s), fullName: pick(s, 'fullname', 'fullName') || '', phone: s.phone || '',
+        avatar: s.avatar || null, status: s.status || 'active', groups: studentGroups(s)
+      })),
+    lessons,
+    today: { date: todayStr, day: todayDay, lessons: todayLessons },
+    attendance: {
+      total: att.length, present, percent: att.length ? Math.round(present * 100 / att.length) : 0,
+      records: att.slice(0, 366).map(a => ({
+        id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '',
+        reason: a.reason || '', group: groupName(pick(a, 'groupid', 'groupId'))
+      }))
+    },
+    salaryPayments: {
+      totalPaid: salaryPayments.filter(p => String(p.status || 'paid').toLowerCase() === 'paid').reduce((s, p) => s + money(p.amount), 0),
+      records: salaryPayments.slice(0, 60).map(p => ({
+        id: idOf(p), amount: money(p.amount), status: p.status || 'paid',
+        method: pick(p, 'paymentmethod', 'paymentMethod') || '',
+        date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null, note: p.note || ''
+      }))
+    }
+  };
+}
+
 app.get('/', (req, res) => res.json({ success: true, service: 'CludeParentsBackend', configured: configured() }));
 app.get('/health', (req, res) => res.json({ success: true, configured: configured(), time: new Date().toISOString() }));
 
@@ -192,18 +312,26 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
     const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
     if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
-    const candidates = (await rowsAll('students')).filter(s => normalizePhone(s.phone) === phone);
-    const matched = [];
-    for (const s of candidates) {
-      if (!s.password) continue;
-      let ok = false;
-      try { ok = await bcrypt.compare(password, String(s.password)); } catch { ok = false; }
-      if (ok) matched.push(s);
-    }
-    if (!matched.length) return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
-    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), phone }, JWT_SECRET, { expiresIn: '7d' });
-    const children = await Promise.all(matched.map(childDashboard));
-    res.json({ success: true, message: 'Muvaffaqiyatli kirdingiz.', token, children });
+    const [allStudents, allTeachers] = await Promise.all([rowsAll('students'), rowsAll('teachers')]);
+    const matchPassword = async rowsList => {
+      const out = [];
+      for (const s of rowsList) {
+        if (!s.password) continue;
+        let ok = false;
+        try { ok = await bcrypt.compare(password, String(s.password)); } catch { ok = false; }
+        if (ok) out.push(s);
+      }
+      return out;
+    };
+    const matched = await matchPassword(allStudents.filter(s => normalizePhone(s.phone) === phone));
+    const matchedTeachers = await matchPassword(allTeachers.filter(t => normalizePhone(t.phone) === phone));
+    if (!matched.length && !matchedTeachers.length) return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
+    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), teacherIds: matchedTeachers.map(idOf), phone }, JWT_SECRET, { expiresIn: '7d' });
+    const [children, teachers] = await Promise.all([
+      Promise.all(matched.map(childDashboard)),
+      Promise.all(matchedTeachers.map(teacherDashboard))
+    ]);
+    res.json({ success: true, message: 'Muvaffaqiyatli kirdingiz.', token, children, teachers });
   } catch (e) {
     console.error('Parent login:', e.message);
     res.status(500).json({ success: false, message: 'Server xatosi. Keyinroq qayta urining.' });
@@ -212,9 +340,16 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
 
 app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
   try {
-    const students = (await Promise.all(req.parent.studentIds.map(id => one('students', id)))).filter(Boolean);
-    if (!students.length) return res.status(401).json({ success: false, message: 'O‘quvchi topilmadi.' });
-    res.json({ success: true, children: await Promise.all(students.map(childDashboard)) });
+    const [students, teachers] = await Promise.all([
+      Promise.all(req.parent.studentIds.map(id => one('students', id))).then(r => r.filter(Boolean)),
+      Promise.all(req.parent.teacherIds.map(id => one('teachers', id))).then(r => r.filter(Boolean))
+    ]);
+    if (!students.length && !teachers.length) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
+    const [children, teacherDash] = await Promise.all([
+      Promise.all(students.map(childDashboard)),
+      Promise.all(teachers.map(teacherDashboard))
+    ]);
+    res.json({ success: true, children, teachers: teacherDash });
   } catch (e) {
     console.error('Parent dashboard:', e.message);
     res.status(500).json({ success: false, message: 'Ma’lumot yuklanmadi.' });
@@ -226,3 +361,4 @@ if (require.main === module) app.listen(PORT, () => console.log(`CludeParentsBac
 module.exports = app;
 module.exports.normalizePhone = normalizePhone;
 module.exports.daysUntil = daysUntil;
+module.exports.normalizeDay = normalizeDay;

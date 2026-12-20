@@ -32,3 +32,12 @@ test('daysUntil returns null for invalid dates (no NaN/null banner)', () => {
   assert.equal(daysUntil(''), null);
   assert.equal(daysUntil(null), null);
 });
+test('normalizeDay maps uz/en/ru/abbr day names', () => {
+  const { normalizeDay } = require('../server');
+  assert.equal(normalizeDay('Dushanba'), 'Dushanba');
+  assert.equal(normalizeDay('monday'), 'Dushanba');
+  assert.equal(normalizeDay('SHAN'), 'Shanba');
+  assert.equal(normalizeDay('Shanba kuni'), 'Shanba');
+  assert.equal(normalizeDay('Воскресенье'), 'Yakshanba');
+  assert.equal(normalizeDay(5), 'Juma');
+});
