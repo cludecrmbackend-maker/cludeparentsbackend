@@ -92,7 +92,7 @@ function auth(req, res, next) {
     const studentIds = Array.isArray(d.studentIds) ? d.studentIds : [];
     const teacherIds = Array.isArray(d.teacherIds) ? d.teacherIds : [];
     const staffIds = Array.isArray(d.staffIds) ? d.staffIds : [];
-    if (d.role !== 'parent_panel' || (!studentIds.length && !teacherIds.length && !staffIds.length)) throw new Error('role');
+    if (d.role !== 'parent_panel' || (!studentIds.length && !teacherIds.length && !staffIds.length && !d.parentId)) throw new Error('role');
     req.parent = { ...d, studentIds, teacherIds, staffIds }; next();
   } catch { return res.status(401).json({ success: false, message: 'Sessiya tugagan. Qayta kiring.' }); }
 }
@@ -360,11 +360,92 @@ app.get('/health', (req, res) => res.json({ success: true, configured: configure
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false,
   message: { success: false, message: 'Juda ko‘p urinish. 15 daqiqadan keyin qayta urining.' } });
 
+// CRM "Ota-ona" panelida yaratilgan ota-onalar markazning
+// admincustomers.telegramsettings JSONidagi `parents` ro'yxatida turadi.
+// Ota-ona o'z telefon + paroli bilan kirib, biriktirilgan
+// student/teacher/staff dashboardlarini ko'radi.
+function parentsOfCenter(center) {
+  let s = pick(center, 'telegramsettings', 'telegramSettings') || {};
+  if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } }
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return [];
+  return (Array.isArray(s.parents) ? s.parents : [])
+    .filter(p => p && typeof p === 'object' && p.id)
+    .map(p => ({ ...p, _adminId: idOf(center) }));
+}
+async function allParents() {
+  const centers = await rowsAll('admincustomers');
+  return centers.flatMap(parentsOfCenter);
+}
+async function findParentLogin(phone, password) {
+  const candidates = (await allParents()).filter(p => normalizePhone(p.phone) === phone && p.passwordHash);
+  for (const p of candidates) {
+    let ok = false;
+    try { ok = await bcrypt.compare(password, String(p.passwordHash)); } catch { ok = false; }
+    if (ok) return p;
+  }
+  return null;
+}
+async function findParentById(parentId, adminId) {
+  if (!parentId) return null;
+  const centers = adminId ? [await one('admincustomers', adminId)].filter(Boolean) : await rowsAll('admincustomers');
+  for (const c of centers) {
+    const found = parentsOfCenter(c).find(p => String(p.id) === String(parentId));
+    if (found) return found;
+  }
+  return null;
+}
+// Biriktirilgan insonlar faqat ota-ona markazidan olinadi.
+async function linkedPeople(parent) {
+  const links = Array.isArray(parent.links) ? parent.links : [];
+  const ids = type => links.filter(l => l && l.type === type && l.id).map(l => String(l.id));
+  const load = async (table, list) => {
+    const found = await Promise.all(list.map(id => one(table, id)));
+    return found.filter(r => r && String(adminOf(r)) === String(parent._adminId));
+  };
+  const [students, teachers, staff] = await Promise.all([
+    load('students', ids('student')),
+    load('teachers', ids('teacher')),
+    load('staff', ids('staff'))
+  ]);
+  return { students, teachers, staff };
+}
+async function dashboardsFor(students, teachers, staffRows) {
+  const [children, teacherDash, staffDash] = await Promise.all([
+    Promise.all(students.map(childDashboard)),
+    Promise.all(teachers.map(teacherDashboard)),
+    Promise.all(staffRows.map(staffDashboard))
+  ]);
+  return { children, teachers: teacherDash, staff: staffDash };
+}
+
 app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
   try {
     const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
     if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
+    // 1) CRM "Ota-ona" panelida yaratilgan ota-ona: telefon + parol,
+    // biriktirilgan insonlarning dashboardlari qaytadi.
+    const parent = await findParentLogin(phone, password);
+    if (parent) {
+      const linked = await linkedPeople(parent);
+      const token = jwt.sign({
+        role: 'parent_panel',
+        parentId: String(parent.id),
+        parentAdminId: String(parent._adminId),
+        parentName: parent.fullName || '',
+        studentIds: linked.students.map(idOf),
+        teacherIds: linked.teachers.map(idOf),
+        staffIds: linked.staff.map(idOf),
+        phone
+      }, JWT_SECRET, { expiresIn: '7d' });
+      const dash = await dashboardsFor(linked.students, linked.teachers, linked.staff);
+      return res.json({
+        success: true, message: 'Muvaffaqiyatli kirdingiz.', token,
+        parent: { id: String(parent.id), fullName: parent.fullName || '', phone: parent.phone || '' },
+        ...dash
+      });
+    }
+    // 2) Eski usul: student/teacher/staff o'z telefon + paroli bilan.
     const [allStudents, allTeachers, allStaff] = await Promise.all([rowsAll('students'), rowsAll('teachers'), rowsAll('staff')]);
     const matchPassword = async rowsList => {
       const out = [];
@@ -398,6 +479,19 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
 
 app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
   try {
+    // Ota-ona tokeni bo'lsa biriktirishlar har safar yangidan o'qiladi:
+    // CRMda biriktirish o'zgarsa/o'chirilsa, panelda ham darhol bilinadi.
+    if (req.parent.parentId) {
+      const parent = await findParentById(req.parent.parentId, req.parent.parentAdminId);
+      if (!parent) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
+      const linked = await linkedPeople(parent);
+      const dash = await dashboardsFor(linked.students, linked.teachers, linked.staff);
+      return res.json({
+        success: true,
+        parent: { id: String(parent.id), fullName: parent.fullName || '', phone: parent.phone || '' },
+        ...dash
+      });
+    }
     const [students, teachers, staffRows] = await Promise.all([
       Promise.all(req.parent.studentIds.map(id => one('students', id))).then(r => r.filter(Boolean)),
       Promise.all(req.parent.teacherIds.map(id => one('teachers', id))).then(r => r.filter(Boolean)),
@@ -423,3 +517,4 @@ module.exports.normalizePhone = normalizePhone;
 module.exports.daysUntil = daysUntil;
 module.exports.normalizeDay = normalizeDay;
 module.exports.normSchedule = normSchedule;
+module.exports.parentsOfCenter = parentsOfCenter;
