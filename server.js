@@ -437,8 +437,9 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
         studentIds: linked.students.map(idOf),
         teacherIds: linked.teachers.map(idOf),
         staffIds: linked.staff.map(idOf),
-        phone
-      }, JWT_SECRET, { expiresIn: '7d' });
+        phone,
+        pv: Number(parent.tokenVersion || 0)
+      }, JWT_SECRET); // muddatsiz: ota-ona har kirishda taniladi
       const dash = await dashboardsFor(linked.students, linked.teachers, linked.staff);
       return res.json({
         success: true, message: 'Muvaffaqiyatli kirdingiz.', token,
@@ -462,6 +463,10 @@ app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
     {
       const parent = await findParentById(req.parent.parentId, req.parent.parentAdminId);
       if (!parent) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
+      // Telefon/parol CRMda yangilangan bo'lsa eski sessiya bekor.
+      if (Number(req.parent.pv || 0) !== Number(parent.tokenVersion || 0)) {
+        return res.status(401).json({ success: false, message: 'Sessiya tugagan. Qayta kiring.' });
+      }
       const linked = await linkedPeople(parent);
       const dash = await dashboardsFor(linked.students, linked.teachers, linked.staff);
       return res.json({
