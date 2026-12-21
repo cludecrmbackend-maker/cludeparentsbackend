@@ -92,7 +92,8 @@ function auth(req, res, next) {
     const studentIds = Array.isArray(d.studentIds) ? d.studentIds : [];
     const teacherIds = Array.isArray(d.teacherIds) ? d.teacherIds : [];
     const staffIds = Array.isArray(d.staffIds) ? d.staffIds : [];
-    if (d.role !== 'parent_panel' || (!studentIds.length && !teacherIds.length && !staffIds.length && !d.parentId)) throw new Error('role');
+    // Faqat CRM Ota-ona panelida yaratilgan ota-ona sessiyasi qabul qilinadi.
+    if (d.role !== 'parent_panel' || !d.parentId) throw new Error('role');
     req.parent = { ...d, studentIds, teacherIds, staffIds }; next();
   } catch { return res.status(401).json({ success: false, message: 'Sessiya tugagan. Qayta kiring.' }); }
 }
@@ -423,7 +424,7 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
     const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
     if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
-    // 1) CRM "Ota-ona" panelida yaratilgan ota-ona: telefon + parol,
+    // CRM "Ota-ona" panelida yaratilgan ota-ona: telefon + parol,
     // biriktirilgan insonlarning dashboardlari qaytadi.
     const parent = await findParentLogin(phone, password);
     if (parent) {
@@ -445,32 +446,9 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
         ...dash
       });
     }
-    // 2) Eski usul: student/teacher/staff o'z telefon + paroli bilan.
-    const [allStudents, allTeachers, allStaff] = await Promise.all([rowsAll('students'), rowsAll('teachers'), rowsAll('staff')]);
-    const matchPassword = async rowsList => {
-      const out = [];
-      for (const s of rowsList) {
-        // Xodim paroli `password` ustunida yoki telegram JSON dagi
-        // panelPasswordHash da turishi mumkin (ustun bo'lmagan bazalarda).
-        const hash = s.password || (s.telegram && s.telegram.panelPasswordHash);
-        if (!hash) continue;
-        let ok = false;
-        try { ok = await bcrypt.compare(password, String(hash)); } catch { ok = false; }
-        if (ok) out.push(s);
-      }
-      return out;
-    };
-    const matched = await matchPassword(allStudents.filter(s => normalizePhone(s.phone) === phone));
-    const matchedTeachers = await matchPassword(allTeachers.filter(t => normalizePhone(t.phone) === phone));
-    const matchedStaff = await matchPassword(allStaff.filter(s => normalizePhone(s.phone) === phone));
-    if (!matched.length && !matchedTeachers.length && !matchedStaff.length) return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
-    const token = jwt.sign({ role: 'parent_panel', studentIds: matched.map(idOf), teacherIds: matchedTeachers.map(idOf), staffIds: matchedStaff.map(idOf), phone }, JWT_SECRET, { expiresIn: '7d' });
-    const [children, teachers, staff] = await Promise.all([
-      Promise.all(matched.map(childDashboard)),
-      Promise.all(matchedTeachers.map(teacherDashboard)),
-      Promise.all(matchedStaff.map(staffDashboard))
-    ]);
-    res.json({ success: true, message: 'Muvaffaqiyatli kirdingiz.', token, children, teachers, staff });
+    // O'quvchi/o'qituvchi/xodim o'z telefoni bilan kira olmaydi:
+    // faqat CRM Ota-ona panelida yaratilgan ota-ona kiradi.
+    return res.status(401).json({ success: false, message: 'Telefon raqam yoki parol noto‘g‘ri.' });
   } catch (e) {
     console.error('Parent login:', e.message);
     res.status(500).json({ success: false, message: 'Server xatosi. Keyinroq qayta urining.' });
@@ -481,7 +459,7 @@ app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
   try {
     // Ota-ona tokeni bo'lsa biriktirishlar har safar yangidan o'qiladi:
     // CRMda biriktirish o'zgarsa/o'chirilsa, panelda ham darhol bilinadi.
-    if (req.parent.parentId) {
+    {
       const parent = await findParentById(req.parent.parentId, req.parent.parentAdminId);
       if (!parent) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
       const linked = await linkedPeople(parent);
@@ -492,18 +470,6 @@ app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
         ...dash
       });
     }
-    const [students, teachers, staffRows] = await Promise.all([
-      Promise.all(req.parent.studentIds.map(id => one('students', id))).then(r => r.filter(Boolean)),
-      Promise.all(req.parent.teacherIds.map(id => one('teachers', id))).then(r => r.filter(Boolean)),
-      Promise.all(req.parent.staffIds.map(id => one('staff', id))).then(r => r.filter(Boolean))
-    ]);
-    if (!students.length && !teachers.length && !staffRows.length) return res.status(401).json({ success: false, message: 'Foydalanuvchi topilmadi.' });
-    const [children, teacherDash, staffDash] = await Promise.all([
-      Promise.all(students.map(childDashboard)),
-      Promise.all(teachers.map(teacherDashboard)),
-      Promise.all(staffRows.map(staffDashboard))
-    ]);
-    res.json({ success: true, children, teachers: teacherDash, staff: staffDash });
   } catch (e) {
     console.error('Parent dashboard:', e.message);
     res.status(500).json({ success: false, message: 'Ma’lumot yuklanmadi.' });
