@@ -443,7 +443,7 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
       const dash = await dashboardsFor(linked.students, linked.teachers, linked.staff);
       return res.json({
         success: true, message: 'Muvaffaqiyatli kirdingiz.', token,
-        parent: { id: String(parent.id), fullName: parent.fullName || '', phone: parent.phone || '' },
+        parent: { id: String(parent.id), fullName: parent.fullName || '', phone: parent.phone || '', photo: parent.photo || null },
         ...dash
       });
     }
@@ -471,7 +471,7 @@ app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
       const dash = await dashboardsFor(linked.students, linked.teachers, linked.staff);
       return res.json({
         success: true,
-        parent: { id: String(parent.id), fullName: parent.fullName || '', phone: parent.phone || '' },
+        parent: { id: String(parent.id), fullName: parent.fullName || '', phone: parent.phone || '', photo: parent.photo || null },
         ...dash
       });
     }
