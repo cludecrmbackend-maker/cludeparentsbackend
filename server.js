@@ -99,6 +99,41 @@ function auth(req, res, next) {
 }
 // Jadval kuni turli yozuvda kelishi mumkin (Dushanba / Monday / SHAN /
 // Shanba kuni / Понедельник / 1) — hammasini o'zbekcha nomga keltiramiz.
+// Markaz (CludeCRM akkaunti) obunasi tugagan bo'lsa panel yopiladi:
+// login ham, eski sessiya ham kirmaydi. Ma'lumotlar O'CHIRILMAYDI —
+// obuna yangilangach hammasi joyida davom etadi. Faqat CludeCRM
+// akkauntining o'zi o'chirilsa ma'lumotlar ham o'chadi (Admin Main).
+function subscriptionBlock(center, now) {
+  if (!center) return { code: 'account_deleted', message: "Markaz akkaunti o'chirilgan. Panelga kirib bo'lmaydi." };
+  if (center.role === 'admin_main') return null;
+  let sub = center.subscription || {};
+  if (typeof sub === 'string') { try { sub = JSON.parse(sub) || {}; } catch { sub = {}; } }
+  const endRaw = sub.endDate || sub.enddate || null;
+  const end = endRaw ? new Date(endRaw) : null;
+  const expired = !!(end && !isNaN(end) && end < (now || new Date()));
+  const noSub = !sub.type || sub.type === 'none';
+  if (!expired && !noSub) return null;
+  return {
+    code: expired ? 'subscription_expired' : 'no_subscription',
+    endDate: expired ? endRaw : null,
+    message: (expired ? "Markaz obunasi tugagan. " : "Markaz obunasi yo'q. ") +
+      "To'lov qilinmaguncha panelga kira olmaysiz. Ma'lumotlaringiz o'chmagan — " +
+      "obuna yangilangach qayta kira olasiz. Markaz rahbariyatiga murojaat qiling."
+  };
+}
+async function subscriptionGuardFor(adminId, res) {
+  const center = await one('admincustomers', adminId);
+  const block = subscriptionBlock(center);
+  if (!block) return true;
+  res.status(403).json({ success: false, action: 'logout', ...block });
+  return false;
+}
+async function subscriptionGuard(req, res, next) {
+  try {
+    if (await subscriptionGuardFor(req.parent.parentAdminId, res)) next();
+  } catch (e) { console.error('Obuna tekshiruvi:', e.message); res.status(500).json({ success: false, message: 'Server xatosi. Keyinroq qayta urining.' }); }
+}
+
 const DAY_NAMES = ['Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba', 'Yakshanba'];
 function normalizeDay(v) {
   const s = String(v ?? '').trim().toLowerCase().replace(/\.$/, '').replace(/\s+kuni$/, '');
@@ -428,6 +463,7 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
     // biriktirilgan insonlarning dashboardlari qaytadi.
     const parent = await findParentLogin(phone, password);
     if (parent) {
+      if (!(await subscriptionGuardFor(parent._adminId, res))) return;
       const linked = await linkedPeople(parent);
       const token = jwt.sign({
         role: 'parent_panel',
@@ -456,7 +492,7 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
   }
 });
 
-app.get('/api/parent/dashboard', requireConfig, auth, async (req, res) => {
+app.get('/api/parent/dashboard', requireConfig, auth, subscriptionGuard, async (req, res) => {
   try {
     // Ota-ona tokeni bo'lsa biriktirishlar har safar yangidan o'qiladi:
     // CRMda biriktirish o'zgarsa/o'chirilsa, panelda ham darhol bilinadi.
@@ -489,3 +525,4 @@ module.exports.daysUntil = daysUntil;
 module.exports.normalizeDay = normalizeDay;
 module.exports.normSchedule = normSchedule;
 module.exports.parentsOfCenter = parentsOfCenter;
+module.exports.subscriptionBlock = subscriptionBlock;

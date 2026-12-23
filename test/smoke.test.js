@@ -46,3 +46,14 @@ test('normSchedule maps staff workdays (day/startTime/endTime)', () => {
   const out = normSchedule([{ day: 'monday', startTime: '09:00', endTime: '18:00', subject: 'Administrator' }]);
   assert.deepEqual(out, [{ day: 'Dushanba', startTime: '09:00', endTime: '18:00', subject: 'Administrator', group: '', room: '' }]);
 });
+
+test('obuna tugagan markaz ota-onani kiritmaydi, faol obuna o‘tadi', () => {
+  const { subscriptionBlock } = require('../server');
+  const now = new Date('2026-12-23T12:00:00Z');
+  assert.equal(subscriptionBlock({ role: 'admin_customer', subscription: { type: 'monthly', status: 'active', endDate: '2027-01-22T00:00:00Z' } }, now), null);
+  const expired = subscriptionBlock({ role: 'admin_customer', subscription: { type: 'monthly', status: 'inactive', endDate: '2026-12-01T00:00:00Z' } }, now);
+  assert.equal(expired.code, 'subscription_expired');
+  assert.match(expired.message, /o'chmagan/);
+  assert.equal(subscriptionBlock({ role: 'admin_customer', subscription: { type: 'none' } }, now).code, 'no_subscription');
+  assert.equal(subscriptionBlock(null, now).code, 'account_deleted');
+});
