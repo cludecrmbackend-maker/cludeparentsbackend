@@ -57,3 +57,21 @@ test('obuna tugagan markaz ota-onani kiritmaydi, faol obuna o‘tadi', () => {
   assert.equal(subscriptionBlock({ role: 'admin_customer', subscription: { type: 'none' } }, now).code, 'no_subscription');
   assert.equal(subscriptionBlock(null, now).code, 'account_deleted');
 });
+
+test('studentExams faqat shu o‘quvchi bahosini beradi', () => {
+  const { studentExams } = require('../server');
+  const center = { telegramsettings: { exams: [
+    { id: 'e1', name: 'Oraliq', date: '2026-12-20', groupId: 'g1', maxScore: 100, scores: { s1: 85, s2: 40 } },
+    { id: 'e2', name: 'Yakuniy', date: '2026-12-22', groupId: 'g1', maxScore: 50, scores: { s2: 50 } },
+    { id: 'e3', name: 'Eski', date: '2026-11-01', groupId: 'g9', maxScore: 10, scores: { s1: 7 } }
+  ] } };
+  const out = studentExams(center, 's1', [{ id: 'g1', name: 'CEFR gr', subject: 'Ingliz tili' }]);
+  assert.equal(out.length, 2);
+  assert.equal(out[0].id, 'e1');
+  assert.equal(out[0].score, 85);
+  assert.equal(out[0].percent, 85);
+  assert.equal(out[0].groupName, 'CEFR gr');
+  assert.equal(JSON.stringify(out).includes('40'), false);
+  assert.deepEqual(studentExams(null, 's1', []), []);
+  assert.deepEqual(studentExams({ telegramsettings: 'buzilgan' }, 's1', []), []);
+});

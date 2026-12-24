@@ -159,6 +159,33 @@ function normSchedule(list) {
   })).filter(s => s.day || s.startTime);
 }
 
+// Imtihonlar markaz qatoridagi telegramsettings.exams JSON ro'yxatida
+// saqlanadi (o'qituvchi paneli yozadi). Ota-onaga faqat o'z farzandining
+// bahosi chiqadi — boshqa o'quvchilar bahosi javobga umuman kirmaydi.
+function studentExams(center, studentId, groups) {
+  let s = pick(center, 'telegramsettings', 'telegramSettings') || {};
+  if (typeof s === 'string') { try { s = JSON.parse(s) || {}; } catch { s = {}; } }
+  const list = (s && typeof s === 'object' && Array.isArray(s.exams)) ? s.exams : [];
+  const sid = String(studentId);
+  return list
+    .filter(e => e && typeof e === 'object' && e.id && e.scores &&
+      Object.prototype.hasOwnProperty.call(e.scores, sid))
+    .map(e => {
+      const score = Number(e.scores[sid]);
+      const maxScore = Number(e.maxScore) || 0;
+      const g = (groups || []).find(x => idOf(x) === String(e.groupId || ''));
+      return {
+        id: String(e.id), name: e.name || '', date: String(e.date || '').slice(0, 10),
+        groupId: String(e.groupId || ''), groupName: g ? (g.name || '') : '',
+        subject: g ? (g.subject || '') : '',
+        score: Number.isFinite(score) ? score : null, maxScore,
+        percent: Number.isFinite(score) && maxScore > 0 ? Math.round(score * 1000 / maxScore) / 10 : null
+      };
+    })
+    .filter(e => e.score !== null)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+}
+
 async function childDashboard(student) {
   const sid = idOf(student), adminId = adminOf(student);
   const [teacher, center, allGroups, payments, attendances, debts] = await Promise.all([
@@ -214,6 +241,13 @@ async function childDashboard(student) {
   if (lastAbsent) parentNotifs.push({ id: 'absent-' + idOf(lastAbsent), type: 'attendance', severity: 'bad', title: 'Davomat', message: String(lastAbsent.date || '').slice(0, 10) + ' kuni darsga kelmadi.' + (lastAbsent.reason ? ' Sabab: ' + lastAbsent.reason : ''), date: lastAbsent.date || null, isRead: false });
   const lastLate = att.find(a => ['kechikdi', 'late'].includes(String(a.status || '').toLowerCase()) && withinDays(a.date, 14));
   if (lastLate) parentNotifs.push({ id: 'late-' + idOf(lastLate), type: 'attendance', severity: 'warn', title: 'Davomat', message: String(lastLate.date || '').slice(0, 10) + ' kuni darsga kechikib keldi.', date: lastLate.date || null, isRead: false });
+  const exams = studentExams(center, sid, allGroups);
+  const lastExam = exams.find(e => withinDays(e.date, 30));
+  if (lastExam) parentNotifs.push({ id: 'exam-' + lastExam.id, type: 'exam',
+    severity: lastExam.percent !== null && lastExam.percent >= 60 ? 'ok' : 'warn', title: 'Imtihon natijasi',
+    message: (lastExam.name || 'Imtihon') + ': ' + lastExam.score + '/' + lastExam.maxScore + ' ball' +
+      (lastExam.percent !== null ? ' (' + lastExam.percent + '%)' : '') + '.',
+    date: lastExam.date || null, isRead: false });
   return {
     student: {
       id: sid, fullName: pick(student, 'fullname', 'fullName') || '', email: student.email || '',
@@ -241,6 +275,7 @@ async function childDashboard(student) {
         date: pick(p, 'paidat', 'paidAt', 'createdat', 'createdAt') || null, note: p.note || ''
       }))
     },
+    exams,
     paymentReminder,
     notifications: parentNotifs
   };
@@ -526,3 +561,4 @@ module.exports.normalizeDay = normalizeDay;
 module.exports.normSchedule = normSchedule;
 module.exports.parentsOfCenter = parentsOfCenter;
 module.exports.subscriptionBlock = subscriptionBlock;
+module.exports.studentExams = studentExams;
