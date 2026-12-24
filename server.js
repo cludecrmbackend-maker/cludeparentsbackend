@@ -257,8 +257,8 @@ async function childDashboard(student) {
       nextPaymentDate: pick(student, 'nextpaymentdate', 'nextPaymentDate') || null
     },
     center: center ? { name: pick(center, 'schoolname', 'brandname', 'fullname', 'fullName') || 'CludeCRM', logo: pick(center, 'logo', 'avatar') || null } : null,
-    teacher: teacherOk ? { id: idOf(teacherOk), fullName: pick(teacherOk, 'fullname', 'fullName') || '', subject: teacherOk.subject || '', phone: teacherOk.phone || '' } : null,
-    groups: groups.map(g => ({ id: idOf(g), name: g.name || '', subject: g.subject || '', schedule: Array.isArray(g.schedule) ? g.schedule : [], status: g.status || 'active' })),
+    teacher: teacherOk ? { id: idOf(teacherOk), fullName: pick(teacherOk, 'fullname', 'fullName') || '', subject: teacherOk.subject || '', phone: teacherOk.phone || '', avatar: teacherOk.avatar || null } : null,
+    groups: groups.map(g => ({ id: idOf(g), name: g.name || '', subject: g.subject || '', avatar: g.avatar || null, schedule: Array.isArray(g.schedule) ? g.schedule : [], status: g.status || 'active' })),
     attendance: {
       total: att.length, present, percent: att.length ? Math.round(present * 100 / att.length) : 0,
       records: att.slice(0, 366).map(a => {
@@ -336,7 +336,7 @@ async function teacherDashboard(teacher) {
       const gAtt = todayStudentAtt.filter(a => String(pick(a, 'groupid', 'groupId') || '') === idOf(g));
       const count = st => gAtt.filter(a => st.includes(String(a.status || '').toLowerCase())).length;
       return {
-        id: idOf(g), name: g.name || '', subject: g.subject || '', status: g.status || 'active',
+        id: idOf(g), name: g.name || '', subject: g.subject || '', avatar: g.avatar || null, status: g.status || 'active',
         schedule: normSchedule(g.schedule),
         studentCount: myStudents.filter(s =>
           (Array.isArray(g.students) && g.students.map(String).includes(idOf(s))) ||
