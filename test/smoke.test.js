@@ -75,3 +75,27 @@ test('studentExams faqat shu o‘quvchi bahosini beradi', () => {
   assert.deepEqual(studentExams(null, 's1', []), []);
   assert.deepEqual(studentExams({ telegramsettings: 'buzilgan' }, 's1', []), []);
 });
+
+test('dedupeLessons bir darsni ikki marta chiqarmaydi', () => {
+  const { dedupeLessons } = require('../server');
+  const out = dedupeLessons([
+    { day: 'Dushanba', startTime: '09:00', endTime: '10:00', group: 'A' },
+    { day: 'Dushanba', startTime: '09:00', endTime: '10:00', group: 'A' },
+    { day: 'Dushanba', startTime: '11:00', endTime: '12:00', group: 'A' }
+  ]);
+  assert.equal(out.length, 2);
+});
+test('begona Origin 500 bermaydi, buzilgan JSON JSON xato qaytaradi', async () => {
+  const app = require('../server');
+  const srv = app.listen(0);
+  try {
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const r1 = await fetch(base + '/health', { headers: { Origin: 'https://evil.example' } });
+    assert.equal(r1.status, 200);
+    assert.equal(r1.headers.get('access-control-allow-origin'), null);
+    const r2 = await fetch(base + '/api/parent/login', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: '{buzilgan' });
+    assert.equal(r2.status, 400);
+    assert.equal((await r2.json()).success, false);
+  } finally { srv.close(); }
+});

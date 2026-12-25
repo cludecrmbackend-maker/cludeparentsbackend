@@ -20,7 +20,7 @@ const ALLOWED_ORIGIN = 'https://cludecrmparents.pages.dev';
 app.use(cors({
   origin(origin, cb) {
     if (!origin || origin === ALLOWED_ORIGIN) return cb(null, true);
-    return cb(new Error('CORS ruxsat bermadi'));
+    return cb(null, false); // begona origin: 500 HTML emas, shunchaki CORS yo'q
   }
 }));
 app.use(express.json({ limit: '100kb' }));
@@ -159,6 +159,16 @@ function normSchedule(list) {
   })).filter(s => s.day || s.startTime);
 }
 
+// Bir dars o'qituvchi jadvalida ham, guruh jadvalida ham bo'lsa ikki marta chiqmasin.
+function dedupeLessons(list) {
+  const seen = new Set();
+  return (list || []).filter(l => {
+    const k = [l.day, l.startTime, l.endTime, l.group || l.subject || ''].join('|');
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  });
+}
+
 // Imtihonlar markaz qatoridagi telegramsettings.exams JSON ro'yxatida
 // saqlanadi (o'qituvchi paneli yozadi). Ota-onaga faqat o'z farzandining
 // bahosi chiqadi — boshqa o'quvchilar bahosi javobga umuman kirmaydi.
@@ -258,11 +268,11 @@ async function childDashboard(student) {
     },
     center: center ? { name: pick(center, 'schoolname', 'brandname', 'fullname', 'fullName') || 'CludeCRM', logo: pick(center, 'logo', 'avatar') || null } : null,
     teacher: teacherOk ? { id: idOf(teacherOk), fullName: pick(teacherOk, 'fullname', 'fullName') || '', subject: teacherOk.subject || '', phone: teacherOk.phone || '', avatar: teacherOk.avatar || null } : null,
-    groups: groups.map(g => ({ id: idOf(g), name: g.name || '', subject: g.subject || '', avatar: g.avatar || null, schedule: Array.isArray(g.schedule) ? g.schedule : [], status: g.status || 'active' })),
+    groups: groups.map(g => ({ id: idOf(g), name: g.name || '', subject: g.subject || '', avatar: g.avatar || null, schedule: normSchedule(g.schedule).sort((a, b) => DAY_NAMES.indexOf(a.day) - DAY_NAMES.indexOf(b.day) || String(a.startTime).localeCompare(String(b.startTime))), status: g.status || 'active' })),
     attendance: {
       total: att.length, present, percent: att.length ? Math.round(present * 100 / att.length) : 0,
       records: att.slice(0, 366).map(a => {
-        const g = allGroups.find(x => idOf(x) === String(pick(a, 'groupid', 'groupId') || ''));
+        const g = allGroups.find(x => idOf(x) === String(pick(a, 'groupid', 'groupId') || '') && String(adminOf(x)) === String(adminId));
         return { id: idOf(a), date: String(a.date || '').slice(0, 10), status: a.status || '', reason: a.reason || '', group: g ? (g.name || '') : '' };
       })
     },
@@ -318,11 +328,11 @@ async function teacherDashboard(teacher) {
     pick(p, 'paymenttype', 'paymentType') === 'teacher_salary')
     .sort((a, b) => new Date(pick(b, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0) - new Date(pick(a, 'paidat', 'paidAt', 'createdat', 'createdAt') || 0));
   const lessons = normSchedule(teacher.lessons);
-  const todayLessons = [
+  const todayLessons = dedupeLessons([
     ...lessons.filter(l => l.day === todayDay).map(l => ({ ...l, source: 'lesson' })),
     ...groups.flatMap(g => normSchedule(g.schedule).filter(s => s.day === todayDay)
       .map(s => ({ ...s, group: s.group || g.name || '', subject: s.subject || g.subject || '', source: 'group' })))
-  ].sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
+  ]).sort((a, b) => String(a.startTime).localeCompare(String(b.startTime)));
   return {
     teacher: {
       id: tid, fullName: pick(teacher, 'fullname', 'fullName') || '', email: teacher.email || '',
@@ -428,7 +438,7 @@ async function staffDashboard(staff) {
 app.get('/', (req, res) => res.json({ success: true, service: 'CludeParentsBackend', configured: configured() }));
 app.get('/health', (req, res) => res.json({ success: true, configured: configured(), time: new Date().toISOString() }));
 
-const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false,
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false, skipSuccessfulRequests: true,
   message: { success: false, message: 'Juda ko‘p urinish. 15 daqiqadan keyin qayta urining.' } });
 
 // CRM "Ota-ona" panelida yaratilgan ota-onalar markazning
@@ -468,7 +478,7 @@ async function findParentById(parentId, adminId) {
 // Biriktirilgan insonlar faqat ota-ona markazidan olinadi.
 async function linkedPeople(parent) {
   const links = Array.isArray(parent.links) ? parent.links : [];
-  const ids = type => links.filter(l => l && l.type === type && l.id).map(l => String(l.id));
+  const ids = type => [...new Set(links.filter(l => l && l.type === type && l.id).map(l => String(l.id)))];
   const load = async (table, list) => {
     const found = await Promise.all(list.map(id => one(table, id)));
     return found.filter(r => r && String(adminOf(r)) === String(parent._adminId));
@@ -493,7 +503,8 @@ app.post('/api/parent/login', requireConfig, loginLimiter, async (req, res) => {
   try {
     const phone = normalizePhone(req.body?.phone);
     const password = String(req.body?.password || '');
-    if (phone.length < 9 || !password) return res.status(400).json({ success: false, message: 'Telefon raqam va parol majburiy.' });
+    if (phone.length < 9) return res.status(400).json({ success: false, message: 'Telefon raqam to‘liq kiritilmagan.' });
+    if (!password) return res.status(400).json({ success: false, message: 'Parol majburiy.' });
     // CRM "Ota-ona" panelida yaratilgan ota-ona: telefon + parol,
     // biriktirilgan insonlarning dashboardlari qaytadi.
     const parent = await findParentLogin(phone, password);
@@ -553,6 +564,12 @@ app.get('/api/parent/dashboard', requireConfig, auth, subscriptionGuard, async (
 });
 
 app.use((req, res) => res.status(404).json({ success: false, message: 'Topilmadi.' }));
+// Buzilgan JSON ham HTML emas, JSON xato qaytarsin.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err && err.type === 'entity.parse.failed' ? 400 : (err && err.status) || 500;
+  res.status(status).json({ success: false, message: status === 400 ? 'So‘rov noto‘g‘ri.' : 'Server xatosi. Keyinroq qayta urining.' });
+});
 if (require.main === module) app.listen(PORT, () => console.log(`CludeParentsBackend ${PORT} portda`));
 module.exports = app;
 module.exports.normalizePhone = normalizePhone;
@@ -562,3 +579,4 @@ module.exports.normSchedule = normSchedule;
 module.exports.parentsOfCenter = parentsOfCenter;
 module.exports.subscriptionBlock = subscriptionBlock;
 module.exports.studentExams = studentExams;
+module.exports.dedupeLessons = dedupeLessons;
